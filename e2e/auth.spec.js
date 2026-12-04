@@ -53,8 +53,6 @@ test('Falsita Auth: 站内登录、验证码校验、429/503 处理、活动续�
         return route.fulfill({ status: 401, json: { error: 'session_invalid' } });
       }
       if (activityMode === 'rate-limit') {
-        authed = false;
-        statusCode = 401;
         return route.fulfill({
           status: 429,
           headers: { 'Retry-After': '2', 'Access-Control-Expose-Headers': 'Retry-After' },
@@ -207,7 +205,7 @@ test('Falsita Auth: 站内登录、验证码校验、429/503 处理、活动续�
   await expect(loginForm).toBeVisible();
   expect(activityCalls).toBe(beforeExpiredCalls + 1);
 
-  // 13. Login again, reload, and verify 429 on /activity clears UI and respects Retry-After.
+  // 13. Login again, reload, and verify 429 on /activity backs off without kicking the user out.
   activityMode = 'normal';
   await loginForm.getByLabel('验证码或恢复码').fill('012345');
   await loginForm.getByRole('button', { name: '登录' }).click();
@@ -216,10 +214,12 @@ test('Falsita Auth: 站内登录、验证码校验、429/503 处理、活动续�
   await expect(page.locator('#management')).toBeVisible();
   activityMode = 'rate-limit';
   const beforeRateLimitCalls = activityCalls;
+  const rateLimitedActivity = page.waitForResponse(`${apiOrigin}/api/auth/activity`);
   await page.locator('#create-product [name="name"]').click();
-  await expect(status).toContainText('2 秒后重新登录');
-  await expect(page.locator('#management')).toBeHidden();
-  await expect(loginForm).toBeVisible();
-  await expect(loginForm.getByRole('button', { name: '登录' })).toBeDisabled();
+  await rateLimitedActivity;
+  await expect(page.locator('#management')).toBeVisible();
+  await expect(loginForm).toBeHidden();
+  // Further interactions during Retry-After backoff do not fire another /activity request.
+  await page.locator('#create-product [name="name"]').fill('限流中继续操作');
   expect(activityCalls).toBe(beforeRateLimitCalls + 1);
 });

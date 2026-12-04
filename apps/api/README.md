@@ -25,6 +25,10 @@
 | `DELETE /room/placements/:holdingId` | 从 3D 房间收起指定持有物。返回 `{ holdingId, removed: true }`。 |
 | `PUT /room/share` | `{ enabled }`（布尔值），返回 `{ shareToken }`。 |
 
+## 云端 agent（MCP）
+
+`/api/mcp` 是独立的 Streamable HTTP 入口，不属于 `/api/manage`。只读／写入凭证、工具清单、幂等约定和发布步骤见 [MCP 接入说明](MCP.md)。
+
 ## 商品与封面
 
 可选字段：商品链接 `link`（HTTP(S)，Worker 不访问该链接）、`targetPriceCents`、字符串数组 `tags`、`interestReason`，以及分类专属的 `details` 对象。分类及 `details` 字段如下，各字段均可省略：
@@ -66,7 +70,7 @@ Auth 管理页为本应用配置独立 client：允许站内输入验证码，�
 | `POST /api/auth/activity` | 无请求体。仅由真实用户操作触发；合并短时间内的操作，不用于页面加载、心跳、后台轮询或自动重连。成功更新 Cookie 和 24 小时空闲期限。`401` 要求重新登录；`429` 遵守 `Retry-After`，不自动重试刷新。 |
 | `POST /api/auth/logout` | 无请求体。`200 { remoteRevoked: true }` 表示已撤销，`null` 表示没有可撤销的本地会话；`503 revocation_unconfirmed` 表示浏览器 Cookie 已清除，但远端撤销未得到确认。 |
 
-用浏览器默认同源凭据即可，不传 Bearer，不读取或保存 Cookie 值。所有 Auth POST 和管理写请求校验精确同源 `Origin`。管理读写请求在线核验授权但不会自动续期；前端应对真实交互调用 `activity`。上游单用户身份为 `owner`，不是多账号系统。Token 仅在后端处理，由 Durable Object 按会话加密持久化并串行轮换；若刷新结果不确定，不重试旧 Token，要求重新登录。
+用浏览器默认同源凭据即可，不传 Bearer，不读取或保存 Cookie 值。所有 Auth POST 和管理写请求校验同源 `Origin`。管理读写请求在 Durable Object 内合并并发核验并短暂缓存（30 秒），不会自动续期；前端应对真实交互调用 `activity`。上游单用户身份为 `owner`，不是多账号系统。Token 仅在后端处理，由 Durable Object 按会话加密持久化并串行轮换；遇到上游临时抖动（5xx/超时/429）时保留本地会话与 Cookie，仅在上游明确拒绝（401）或本地解密失败时清理会话并要求重新登录。
 
 ## 身份与本地测试
 
