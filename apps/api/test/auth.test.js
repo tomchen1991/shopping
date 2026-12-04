@@ -30,11 +30,16 @@ test('session ciphertext expires exactly at the 24-hour idle deadline', async t 
   ++now;
   assert.equal(await session.load(key), null);
   assert.equal(records.size, 0);
+  // Key rotation or corrupted ciphertext cleans up unreadable session cleanly instead of looping 503.
+  const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  await session.save(key, tokens);
+  assert.equal(await session.load(otherKey), null);
+  assert.equal(records.size, 0);
 });
 
-test('deployed Worker: same-origin TOTP, online validation, rotating activity and logout', async t => {
-  let current = 0, refreshes = 0, introspections = 0, logins = 0;
-  let active = false, ambiguous = false, revokeFails = false, expires = 900;
+test('deployed Worker: same-origin TOTP, online validation, resilient activity and logout', async t => {
+  let current = 0, refreshes = 0, introspections = 0, logins = 0, userinfos = 0;
+  let active = false, ambiguous = false, rateLimited = false, invalidGrant = false, revokeFails = false, expires = 3600;
   const modules = ['src/index.js', ...(await readdir(join(root, 'src'))).filter(file => file.endsWith('.js') && file !== 'index.js').map(file => `src/${file}`)];
   const mf = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: root, modules: modules.map(file => ({ type: 'ESModule', path: join(root, file) })),
@@ -51,6 +56,7 @@ test('deployed Worker: same-origin TOTP, online validation, rotating activity an
         introspection_endpoint: `${issuer}/introspect`, revocation_endpoint: `${issuer}/revoke`,
       });
       if (url.pathname === '/userinfo') {
+        ++userinfos;
         return active && request.headers.get('Authorization') === `Bearer access-${current}`
           ? Response.json({ sub: 'owner' }) : new Response(null, { status: 401 });
       }
@@ -72,6 +78,8 @@ test('deployed Worker: same-origin TOTP, online validation, rotating activity an
         assert.equal(body.get('refresh_token'), `refresh-${current}`);
         await new Promise(resolve => setTimeout(resolve, 150));
         if (ambiguous) return new Response(null, { status: 503 });
+        if (rateLimited) return new Response(null, { status: 429, headers: { 'Retry-After': '15' } });
+        if (invalidGrant) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       } else {
         ++logins;
         assert.equal(body.get('grant_type'), 'urn:falsita:params:oauth:grant-type:totp');
@@ -109,8 +117,14 @@ test('deployed Worker: same-origin TOTP, online validation, rotating activity an
   const status = await call('auth/status', { cookie });
   assert.equal(status.status, 200);
   assert.equal(status.headers.get('Set-Cookie'), null);
-  assert.equal((await call('manage/nonexistent', { cookie })).status, 404);
+
+  // Parallel management requests reuse the DO verification cache instead of hammering upstream.
+  const beforeBurst = userinfos;
+  const burst = await Promise.all(Array.from({ length: 5 }, () => call('manage/nonexistent', { cookie })));
+  assert.deepEqual(burst.map(res => res.status), Array(5).fill(404));
+  assert.equal(userinfos, beforeBurst);
   assert.equal((await call('manage/products', { cookie, method: 'POST', from: null })).status, 403);
+
   const results = await Promise.all(Array.from({ length: 6 }, () => post('activity', { cookie })));
   assert.deepEqual(results.map(res => res.status), Array(6).fill(200));
   assert.equal(refreshes, 1);
@@ -131,11 +145,29 @@ test('deployed Worker: same-origin TOTP, online validation, rotating activity an
   assert.equal((await call('auth/status', { cookie: short })).status, 401);
   assert.equal(introspections, 2);
 
-  const uncertain = await login();
+  // Transient 503 or 429 on /activity preserves the session and cookie instead of kicking the user out.
+  expires = 3600;
+  const resilient = await login();
   ambiguous = true;
-  assert.equal((await post('activity', { cookie: uncertain })).status, 401);
-  assert.equal((await post('activity', { cookie: uncertain })).status, 401);
-  assert.equal(refreshes, 2);
+  const transient503 = await post('activity', { cookie: resilient });
+  assert.equal(transient503.status, 503);
+  assert.equal(transient503.headers.get('Set-Cookie'), null);
+  ambiguous = false;
+  rateLimited = true;
+  const transient429 = await post('activity', { cookie: resilient });
+  assert.equal(transient429.status, 429);
+  assert.equal(transient429.headers.get('Retry-After'), '15');
+  assert.equal(transient429.headers.get('Set-Cookie'), null);
+  rateLimited = false;
+  // Session is still alive and recovers once upstream recovers.
+  assert.equal((await post('activity', { cookie: resilient })).status, 200);
+  // Explicit invalid_grant DOES drop the session and clear the cookie.
+  invalidGrant = true;
+  const revoked = await post('activity', { cookie: resilient });
+  assert.equal(revoked.status, 401);
+  assert.match(revoked.headers.get('Set-Cookie'), /Max-Age=0/);
+  invalidGrant = false;
+  assert.equal((await call('auth/status', { cookie: resilient })).status, 401);
 
   const failedRevoke = await login();
   revokeFails = true;

@@ -79,7 +79,10 @@ const detailKeys = {
 };
 
 export async function productInput(request) {
-  const body = await jsonInput(request, ['name', 'category', 'link', 'targetPriceCents', 'tags', 'interestReason', 'details']);
+  return parseProduct(await jsonInput(request, ['name', 'category', 'link', 'targetPriceCents', 'tags', 'interestReason', 'details']));
+}
+
+export function parseProduct(body) {
   const { category } = body;
   if (typeof category !== 'string' || !Object.hasOwn(detailKeys, category)) invalid('category');
   const details = body.details === undefined ? {} : object(body.details, detailKeys[category], 'details');
@@ -104,7 +107,10 @@ export async function productInput(request) {
 }
 
 export async function purchaseInput(request) {
-  const body = await jsonInput(request, ['kind', 'shop', 'amountCents', 'depositCents', 'balanceCents']);
+  return parsePurchase(await jsonInput(request, ['kind', 'shop', 'amountCents', 'depositCents', 'balanceCents']));
+}
+
+export function parsePurchase(body) {
   const shop = text(body.shop, 'shop');
   if (body.kind === 'regular') {
     if ('depositCents' in body || 'balanceCents' in body) invalid('kind');

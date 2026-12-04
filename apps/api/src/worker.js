@@ -7,7 +7,7 @@ const publicPrefix = '/api/public/rooms';
 
 // resolveIdentity(request, env) must return a verified, stable { subject } or null.
 // Only the composition entry point can supply an adapter, never a request or binding.
-export function createWorker({ resolveIdentity, handleAuth } = {}) {
+export function createWorker({ resolveIdentity, handleAuth, handleMcp } = {}) {
   return {
     async fetch(request, env) {
       const { pathname } = new URL(request.url);
@@ -15,6 +15,7 @@ export function createWorker({ resolveIdentity, handleAuth } = {}) {
       const origin = request.headers.get('Origin');
       const allowedOrigin = origin && origin === env.WEB_ORIGIN;
       const json = (body, status = 200) => Response.json(body, { status, headers });
+      if (handleMcp && pathname === '/api/mcp') return handleMcp(request, env, headers);
       if (handleAuth && pathname.startsWith('/api/auth/')) {
         return handleAuth(request, env, pathname, headers);
       }

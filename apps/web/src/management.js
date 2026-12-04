@@ -247,9 +247,6 @@ export function startManagement(apiUrl) {
       if (response.status === 429) {
         const seconds = parseRetryAfterSeconds(response.headers.get('Retry-After'));
         activityBlockedUntil = Date.now() + seconds * 1000;
-        loginBlockedUntil = Math.max(loginBlockedUntil, activityBlockedUntil);
-        syncLoginButtonLock();
-        expireSession(`会话刷新过于频繁，请在 ${seconds} 秒后重新登录。`);
         return;
       }
       if (response.ok) {

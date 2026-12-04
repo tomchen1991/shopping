@@ -1,20 +1,9 @@
 import { ApiError, date, invalid, jsonInput, paymentInput, productInput, purchaseInput, readBytes } from './input.js';
 import { coverKey, coverResponse, modelKey, modelResponse } from './cover.js';
+import { closePurchase, createProduct, createPurchase, viewProduct, viewPurchase } from './ledger.js';
 
 const notFound = () => { throw new ApiError(404, 'not_found'); };
 const conflict = () => { throw new ApiError(409, 'purchase_closed'); };
-const viewProduct = row => ({
-  id: row.id, name: row.name, category: row.category, link: row.link,
-  targetPriceCents: row.target_price_cents, tags: JSON.parse(row.tags_json),
-  interestReason: row.interest_reason, details: JSON.parse(row.details_json),
-  coverId: row.cover_id, modelId: row.model_id ?? null, createdAt: row.created_at,
-});
-const viewPurchase = row => ({
-  id: row.id, productId: row.product_id, kind: row.kind, shop: row.shop,
-  currency: 'CNY', amountCents: row.amount_cents, depositCents: row.deposit_cents,
-  balanceCents: row.balance_cents, totalCents: row.total_cents,
-  status: row.status, receivedDate: row.received_date, createdAt: row.created_at,
-});
 
 const imageTypes = {
   'image/png': bytes => [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte),
@@ -49,13 +38,7 @@ export async function manage(request, env, ownerId, path, headers) {
     return json({ products: results.map(viewProduct) });
   }
   if (path === '/products' && method === 'POST') {
-    const input = await productInput(request);
-    const row = await sql(`INSERT INTO products
-      (id, owner_id, name, category, link, target_price_cents, tags_json, interest_reason, details_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, crypto.randomUUID(), ownerId,
-    input.name, input.category, input.link, input.targetPriceCents, JSON.stringify(input.tags),
-    input.interestReason, JSON.stringify(input.details)).first();
-    return json(viewProduct(row), 201);
+    return json(await createProduct(DB, ownerId, await productInput(request)), 201);
   }
   if (path === '/covers' && method === 'POST') {
     const mime = request.headers.get('Content-Type')?.trim().toLowerCase();
@@ -123,17 +106,13 @@ export async function manage(request, env, ownerId, path, headers) {
       return (await modelResponse(COVERS, row, headers)) ?? notFound();
     }
     if (sub === 'purchases' && ['GET', 'POST'].includes(method)) {
-      if (!(await product(id))) return notFound();
       if (method === 'GET') {
+        if (!(await product(id))) return notFound();
         const { results } = await sql(`SELECT * FROM purchases WHERE owner_id = ? AND product_id = ?
           ORDER BY created_at DESC, id`, ownerId, id).all();
         return json({ purchases: results.map(viewPurchase) });
       }
-      const payment = await purchaseInput(request);
-      const row = await sql(`INSERT INTO purchases
-        (id, owner_id, product_id, kind, shop, amount_cents, deposit_cents, balance_cents)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, crypto.randomUUID(), ownerId, id, ...payment).first();
-      return json(viewPurchase(row), 201);
+      return json(await createPurchase(DB, ownerId, id, await purchaseInput(request)), 201);
     }
   }
 
@@ -158,13 +137,7 @@ export async function manage(request, env, ownerId, path, headers) {
       const receivedDate = action === 'receive'
         ? date((await jsonInput(request, ['receivedDate'])).receivedDate, 'receivedDate') : null;
       const status = action === 'receive' ? 'received' : 'cancelled';
-      const changed = await sql(`UPDATE purchases SET status = ?, received_date = ?
-        WHERE owner_id = ? AND id = ? AND status = 'pending' RETURNING *`, status, receivedDate, ownerId, id).first();
-      if (changed) return json(viewPurchase(changed));
-      const current = await purchase(id);
-      if (!current) return notFound();
-      // A retry does not overwrite the original receipt date or create a second holding.
-      return current.status === status ? json(viewPurchase(current)) : conflict();
+      return json(await closePurchase(DB, ownerId, id, status, receivedDate));
     }
   }
   return notFound();

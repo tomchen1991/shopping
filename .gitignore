@@ -12,3 +12,4 @@ test-results/
 .dev.vars.*
 !.dev.vars.example
 .DS_Store
+generated-models/
